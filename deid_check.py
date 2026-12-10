@@ -283,7 +283,8 @@ def main(argv=None):
                 continue
             findings = check(f, args.allow)
         except Exception as e:  # an unreadable file is not a clean file
-            findings = [Finding("FAIL", "file", f"could not read ({type(e).__name__}: {str(e)[:100]})")]
+            # parser messages can quote file content (PHI): keep them in value so render() redacts them
+            findings = [Finding("FAIL", "file", f"could not read ({type(e).__name__})", str(e))]
         scanned += 1
         if not findings:
             print(f"OK   {f}")

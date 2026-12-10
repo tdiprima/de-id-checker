@@ -129,6 +129,21 @@ def test_damaged_bare_dicom_fails_the_scan(tmp_path, capsys):
     assert "FAIL" in out and "could not read" in out and "SKIP" not in out
 
 
+def test_parser_error_text_is_redacted(tmp_path, capsys, monkeypatch):
+    f = write_dicom(tmp_path / "a.dcm", PatientName="ANONYMOUS")
+
+    def boom(path, allow):
+        raise ValueError("bad value 'Roe^Jane MRN 9876543'")
+
+    monkeypatch.setattr(dc, "check_dicom", boom)
+    assert dc.main([str(f)]) == 1
+    out, err = capsys.readouterr()
+    assert "could not read (ValueError)" in out
+    assert "Roe" not in out + err and "9876543" not in out + err
+    dc.main([str(f), "--show-values"])
+    assert "Roe^Jane" in capsys.readouterr().out
+
+
 def test_tiff_findings_keep_identity_and_pages(tmp_path, capsys):
     f = tmp_path / "a.svs"
     blank = np.zeros((16, 16, 3), "uint8")
