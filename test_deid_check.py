@@ -106,3 +106,12 @@ def test_dicom_without_preamble_or_extension(tmp_path, capsys):
     text.write_text("patient notes, not DICOM")
     assert dc.checker_for(junk) is None
     assert dc.checker_for(text) is None
+
+
+def test_dicom_multivalued(tmp_path):
+    clean = write_dicom(tmp_path / "a.dcm", PatientIdentityRemoved="YES",
+                        OtherPatientNames=["ANONYMOUS", "ANONYMOUS"], OtherPatientIDs=["SUBJ1", "SUBJ2"])
+    assert dc.check_dicom(clean, re.compile(r"SUBJ\d+"), False) == []
+    mixed = write_dicom(tmp_path / "b.dcm", PatientIdentityRemoved="YES",
+                        OtherPatientNames=["ANONYMOUS", "Doe^John"])
+    assert dc.check_dicom(mixed, None, True) == [("FAIL", "OtherPatientNames", "'Doe^John'")]

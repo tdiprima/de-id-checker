@@ -23,6 +23,7 @@ from pathlib import Path
 
 import numpy as np
 import pydicom
+from pydicom.multival import MultiValue
 import tifffile
 
 PLACEHOLDER = re.compile(r"^(|0+|x+|anon\w*|de-?identified|removed|none|unknown|n/?a)$", re.I)
@@ -92,18 +93,20 @@ def check_dicom(path, allow, reveal):
             continue
         if el.VR == "SQ" or el.value is None:
             continue
-        text = str(el.value)
-        if is_clean(text, allow):
-            continue
         name = el.keyword or str(el.tag)
-        if el.VR == "PN" or name in DICOM_FAIL:
-            out.append(("FAIL", name, show(text, reveal)))
-        elif el.VR in ("DA", "DT"):
-            out.append(("WARN", name, f"date present: {show(text, reveal)}"))
-        elif name == "PatientAge" and re.fullmatch(r"\d{3}Y", text) and int(text[:3]) > 89:
-            out.append(("FAIL", name, "age over 89"))
-        elif el.VR in DICOM_TEXT_VRS:
-            out += scan_text(name, text, reveal)
+        # Judge each value of a multivalued element on its own.
+        values = el.value if isinstance(el.value, MultiValue) else [el.value]
+        for text in map(str, values):
+            if is_clean(text, allow):
+                continue
+            if el.VR == "PN" or name in DICOM_FAIL:
+                out.append(("FAIL", name, show(text, reveal)))
+            elif el.VR in ("DA", "DT"):
+                out.append(("WARN", name, f"date present: {show(text, reveal)}"))
+            elif name == "PatientAge" and re.fullmatch(r"\d{3}Y", text) and int(text[:3]) > 89:
+                out.append(("FAIL", name, "age over 89"))
+            elif el.VR in DICOM_TEXT_VRS:
+                out += scan_text(name, text, reveal)
     if private:
         out.append(("WARN", "private tags", f"{private} private elements, content unknown"))
     return out
