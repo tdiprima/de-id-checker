@@ -47,6 +47,39 @@ def test_dicom_label_image(tmp_path):
     assert "ImageType" in found(dc.check_dicom(f, None), "FAIL")
 
 
+def test_dicom_nested_identifiers(tmp_path):
+    specimen, other_id = Dataset(), Dataset()
+    specimen.SpecimenIdentifier = "S20-12345"
+    other_id.PatientID = "MRN123"
+    f = write_dicom(tmp_path / "a.dcm", PatientIdentityRemoved="YES",
+                    SpecimenDescriptionSequence=[specimen], OtherPatientIDsSequence=[other_id])
+    assert {"SpecimenIdentifier", "PatientID"} <= found(dc.check_dicom(f, None), "FAIL")
+
+
+def test_dicom_image_flags(tmp_path):
+    flags = {"BurnedInAnnotation": "YES", "SpecimenLabelInImage": "YES",
+             "ImageType": ["DERIVED", "PRIMARY", "OVERVIEW", "NONE"]}
+    for key, value in flags.items():
+        f = write_dicom(tmp_path / f"{key}.dcm", PatientIdentityRemoved="YES", **{key: value})
+        assert found(dc.check_dicom(f, None), "FAIL") == {key}
+    f = write_dicom(tmp_path / "no.dcm", PatientIdentityRemoved="YES",
+                    BurnedInAnnotation="NO", SpecimenLabelInImage="NO")
+    assert dc.check_dicom(f, None) == []
+
+
+def test_dicom_private_tags_warn_without_values(tmp_path, capsys):
+    ds = Dataset()
+    ds.PatientIdentityRemoved = "YES"
+    ds.add_new(0x00090010, "LO", "ACME")
+    ds.add_new(0x00091001, "LO", "Roe^Jane MRN 9876543")
+    f = tmp_path / "a.dcm"
+    ds.save_as(f, implicit_vr=True, little_endian=True)
+    out = dc.check_dicom(f, None)
+    assert out == [dc.Finding("WARN", "private tags", "2 private elements, content unknown")]
+    assert dc.main([str(f), "--show-values"]) == 0
+    assert "Roe" not in capsys.readouterr().out
+
+
 def test_svs_with_label(tmp_path):
     noise = np.random.default_rng(0).integers(0, 255, (32, 32, 3), "uint8")
     out = dc.check_tiff(write_svs(tmp_path / "a.svs", noise), None)
