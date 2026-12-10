@@ -20,6 +20,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import numpy as np
 import pydicom
 import tifffile
 
@@ -122,12 +123,22 @@ def ocr(img):
     return " ".join(run.stdout.split()) if run.returncode == 0 else None
 
 
+def is_blank(img):
+    """True only if every pixel is (nearly) the same value: one odd pixel means content."""
+    if img.size == 0:
+        return True
+    # Integer images get a small tolerance for compression noise (3 of 255 levels for uint8).
+    # Float images have no known scale, so they must be exactly uniform.
+    tolerance = np.iinfo(img.dtype).max // 64 if img.dtype.kind in "iu" else 0
+    return float(img.max()) - float(img.min()) <= tolerance
+
+
 def check_label(page, kind, reveal):
     try:
         img = page.asarray()
     except Exception as e:  # missing codec (pip install imagecodecs) or damaged image
         return [("FAIL", kind, f"image present, could not decode ({type(e).__name__}): inspect by eye")]
-    if img.std() < 2:  # a de-id tool blanked it
+    if is_blank(img):  # a de-id tool blanked it
         return []
     msg = "image present and not blank"
     text = ocr(img)

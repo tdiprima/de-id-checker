@@ -66,3 +66,15 @@ def test_main_exit_codes(tmp_path, capsys):
     assert dc.main([str(tmp_path)]) == 1
     assert "SKIP" in capsys.readouterr().out
     assert dc.main([str(tmp_path / "notes.txt")]) == 2
+
+
+def test_is_blank():
+    white = np.full((1000, 1000), 255, "uint8")
+    assert dc.is_blank(white)
+    assert dc.is_blank(white - 2)  # compression noise
+    white[10, :50] = 0  # 50 black pixels: std is 0.06, still content
+    assert not dc.is_blank(white)
+    faint = np.zeros((100, 100), "float32")
+    faint[5, 5] = 0.5  # normalized float image with content
+    assert not dc.is_blank(faint)
+    assert dc.is_blank(np.zeros((100, 100), "float32"))
