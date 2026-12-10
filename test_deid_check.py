@@ -93,3 +93,16 @@ def test_svs_pyramid_level_is_not_a_label(tmp_path):
     tifffile.imwrite(f, tissue, description="Aperio Image Library v12", metadata=None,
                      subfiletype=1, append=True)
     assert "label image" in found(dc.check_tiff(f, None, False), "FAIL")
+
+
+def test_dicom_without_preamble_or_extension(tmp_path, capsys):
+    f = write_dicom(tmp_path / "IM0001", PatientName="Doe^John", StudyDate="20200102")
+    assert dc.checker_for(f) is dc.check_dicom
+    assert dc.main([str(f)]) == 1
+    assert "FAIL" in capsys.readouterr().out
+    junk = tmp_path / "junk"
+    junk.write_bytes(b"\x08\x00" + bytes(range(7, 250)))  # DICOM-like start, garbage after
+    text = tmp_path / "notes"
+    text.write_text("patient notes, not DICOM")
+    assert dc.checker_for(junk) is None
+    assert dc.checker_for(text) is None

@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -188,6 +189,23 @@ def check_tiff(path, allow, reveal):
     return list(dict.fromkeys(out))  # pyramid levels repeat the same metadata
 
 
+# First tag group of a dataset saved without the Part 10 preamble, in either byte order.
+BARE_DICOM_START = tuple(
+    group.to_bytes(2, order) for group in (0x0002, 0x0004, 0x0008, 0x0010) for order in ("little", "big")
+)
+
+
+def is_bare_dicom(path):
+    """True if a preamble-less file parses as DICOM made only of standard or private elements."""
+    try:
+        with warnings.catch_warnings():  # pydicom warns loudly on junk; junk is expected here
+            warnings.simplefilter("ignore")
+            ds = pydicom.dcmread(path, stop_before_pixels=True, force=True)
+            return len(ds) > 0 and all(el.keyword or el.tag.is_private for el in ds)
+    except Exception:  # not DICOM: the caller reports it as skipped
+        return False
+
+
 def checker_for(path):
     with open(path, "rb") as f:
         head = f.read(132)
@@ -195,6 +213,8 @@ def checker_for(path):
         return check_dicom
     if head[:4] in TIFF_MAGIC:
         return check_tiff
+    if head[:2] in BARE_DICOM_START and is_bare_dicom(path):
+        return check_dicom
     return None
 
 
