@@ -50,11 +50,11 @@ WARN data/scan.dcm: PatientIdentityRemoved: not set to YES
 WARN data/scan.dcm: StudyDate: date present: <8 chars hidden>
 FAIL data/scan.dcm: PatientName: <8 chars hidden>
 WARN data/scan.dcm: private tags: 2 private elements, content unknown
-FAIL data/slide.svs: ImageDescription Filename: <8 chars hidden>
-WARN data/slide.svs: ImageDescription Date: scan date/time present: <8 chars hidden>
-FAIL data/slide.svs: ImageDescription User: <6 chars hidden>
-FAIL data/slide.svs: label image: image present and not blank; OCR read no text (barcode or handwriting may remain)
-FAIL data/slide.svs: macro image: image present and not blank; OCR read no text (barcode or handwriting may remain)
+FAIL data/slide.svs: ImageDescription Filename [page 0]: <8 chars hidden>
+WARN data/slide.svs: ImageDescription Date [page 0]: scan date/time present: <8 chars hidden>
+FAIL data/slide.svs: ImageDescription User [page 0]: <6 chars hidden>
+FAIL data/slide.svs: label image [page 1]: image present and not blank; OCR read no text (barcode or handwriting may remain)
+FAIL data/slide.svs: macro image [page 2]: image present and not blank; OCR read no text (barcode or handwriting may remain)
 
 2 scanned, 5 FAIL, 4 WARN, 0 skipped
 ```

@@ -24,39 +24,38 @@ def write_svs(path, label):
 
 
 def found(findings, sev):
-    return {item for s, item, _ in findings if s == sev}
+    return {f.item for f in findings if f.severity == sev}
 
 
 def test_dirty_dicom(tmp_path):
     f = write_dicom(tmp_path / "a.dcm", PatientName="Doe^John", PatientID="MRN123",
                     StudyDate="20200102", PatientAge="092Y", StudyDescription="call 631-555-1234")
-    out = dc.check_dicom(f, None, False)
+    out = dc.check_dicom(f, None)
     assert {"PatientName", "PatientID", "PatientAge", "StudyDescription"} <= found(out, "FAIL")
     assert {"StudyDate", "PatientIdentityRemoved"} <= found(out, "WARN")
-    assert "Doe" not in str(out)  # values hidden by default
 
 
 def test_clean_dicom(tmp_path):
     f = write_dicom(tmp_path / "a.dcm", PatientName="ANONYMOUS", PatientID="SUBJ001",
                     PatientIdentityRemoved="YES", Modality="SM")
-    assert found(dc.check_dicom(f, None, False), "FAIL") == {"PatientID"}
-    assert dc.check_dicom(f, re.compile(r"SUBJ\d+"), False) == []
+    assert found(dc.check_dicom(f, None), "FAIL") == {"PatientID"}
+    assert dc.check_dicom(f, re.compile(r"SUBJ\d+")) == []
 
 
 def test_dicom_label_image(tmp_path):
     f = write_dicom(tmp_path / "a.dcm", ImageType=["ORIGINAL", "PRIMARY", "LABEL", "NONE"])
-    assert "ImageType" in found(dc.check_dicom(f, None, False), "FAIL")
+    assert "ImageType" in found(dc.check_dicom(f, None), "FAIL")
 
 
 def test_svs_with_label(tmp_path):
     noise = np.random.default_rng(0).integers(0, 255, (32, 32, 3), "uint8")
-    out = dc.check_tiff(write_svs(tmp_path / "a.svs", noise), None, False)
+    out = dc.check_tiff(write_svs(tmp_path / "a.svs", noise), None)
     assert {"ImageDescription Filename", "label image"} <= found(out, "FAIL")
     assert "ImageDescription Date" in found(out, "WARN")
 
 
 def test_svs_blank_label(tmp_path):
-    out = dc.check_tiff(write_svs(tmp_path / "a.svs", np.zeros((32, 32, 3), "uint8")), None, False)
+    out = dc.check_tiff(write_svs(tmp_path / "a.svs", np.zeros((32, 32, 3), "uint8")), None)
     assert "label image" not in found(out, "FAIL")
 
 
@@ -64,7 +63,10 @@ def test_main_exit_codes(tmp_path, capsys):
     write_dicom(tmp_path / "bad.dcm", PatientName="Doe^John")
     (tmp_path / "notes.txt").write_text("hi")
     assert dc.main([str(tmp_path)]) == 1
-    assert "SKIP" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "SKIP" in out and "<8 chars hidden>" in out and "Doe" not in out  # hidden by default
+    dc.main([str(tmp_path), "--show-values"])
+    assert "'Doe^John'" in capsys.readouterr().out
     assert dc.main([str(tmp_path / "notes.txt")]) == 2
 
 
@@ -88,11 +90,11 @@ def test_svs_pyramid_level_is_not_a_label(tmp_path):
     # reduced-resolution pyramid level: tiled, subfiletype 1, no label marker
     tifffile.imwrite(f, tissue[::2, ::2], description=desc, metadata=None, tile=(16, 16),
                      subfiletype=1, append=True)
-    assert dc.check_tiff(f, None, False) == []
+    assert dc.check_tiff(f, None) == []
     # stripped, subfiletype 1, no name: still treated as a label
     tifffile.imwrite(f, tissue, description="Aperio Image Library v12", metadata=None,
                      subfiletype=1, append=True)
-    assert "label image" in found(dc.check_tiff(f, None, False), "FAIL")
+    assert "label image" in found(dc.check_tiff(f, None), "FAIL")
 
 
 def test_dicom_without_preamble_or_extension(tmp_path, capsys):
@@ -111,10 +113,10 @@ def test_dicom_without_preamble_or_extension(tmp_path, capsys):
 def test_dicom_multivalued(tmp_path):
     clean = write_dicom(tmp_path / "a.dcm", PatientIdentityRemoved="YES",
                         OtherPatientNames=["ANONYMOUS", "ANONYMOUS"], OtherPatientIDs=["SUBJ1", "SUBJ2"])
-    assert dc.check_dicom(clean, re.compile(r"SUBJ\d+"), False) == []
+    assert dc.check_dicom(clean, re.compile(r"SUBJ\d+")) == []
     mixed = write_dicom(tmp_path / "b.dcm", PatientIdentityRemoved="YES",
                         OtherPatientNames=["ANONYMOUS", "Doe^John"])
-    assert dc.check_dicom(mixed, None, True) == [("FAIL", "OtherPatientNames", "'Doe^John'")]
+    assert dc.check_dicom(mixed, None) == [dc.Finding("FAIL", "OtherPatientNames", value="Doe^John")]
 
 
 def test_damaged_bare_dicom_fails_the_scan(tmp_path, capsys):
@@ -125,3 +127,22 @@ def test_damaged_bare_dicom_fails_the_scan(tmp_path, capsys):
     assert dc.main([str(tmp_path)]) == 1
     out = capsys.readouterr().out
     assert "FAIL" in out and "could not read" in out and "SKIP" not in out
+
+
+def test_tiff_findings_keep_identity_and_pages(tmp_path, capsys):
+    f = tmp_path / "a.svs"
+    blank = np.zeros((16, 16, 3), "uint8")
+    # pages 0 and 1 repeat one value, page 2 holds a different value of the same length
+    for append, name in enumerate(["Doe_John", "Doe_John", "Roe_Jane"]):
+        tifffile.imwrite(f, blank, description=f"Aperio Image Library v12\r\n16x16|Filename = {name}",
+                         metadata=None, append=bool(append))
+    assert dc.check_tiff(f, None) == [
+        dc.Finding("FAIL", "ImageDescription Filename", value="Doe_John", pages=(0, 1)),
+        dc.Finding("FAIL", "ImageDescription Filename", value="Roe_Jane", pages=(2,)),
+    ]
+    assert dc.main([str(f)]) == 1
+    hidden = capsys.readouterr().out
+    assert "[pages 0, 1]" in hidden and "[page 2]" in hidden and "Doe" not in hidden
+    dc.main([str(f), "--show-values"])
+    shown = capsys.readouterr().out
+    assert hidden.splitlines()[-1] == shown.splitlines()[-1] == "1 scanned, 2 FAIL, 0 WARN, 0 skipped"

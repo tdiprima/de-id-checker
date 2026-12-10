@@ -20,6 +20,7 @@ import sys
 import tempfile
 import warnings
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import pydicom
@@ -59,33 +60,50 @@ def is_clean(text, allow):
     return bool(PLACEHOLDER.match(text) or (allow and allow.fullmatch(text)))
 
 
-def show(text, reveal):
-    return repr(text[:80]) if reveal else f"<{len(text)} chars hidden>"
+class Finding(NamedTuple):
+    """One thing found in a file. Holds the raw value: it is redacted only by render()."""
+    severity: str  # "FAIL" or "WARN"
+    item: str  # the tag, keyword or image the finding is about
+    note: str = ""  # fixed wording, never contains file content
+    value: str = None  # the offending value, if there is one
+    pages: tuple = ()  # TIFF page numbers the finding occurs on
 
 
-def scan_text(item, text, reveal):
+def render(finding, reveal):
+    """Display text for a finding. The value is hidden unless reveal is set."""
+    where = finding.item
+    if finding.pages:
+        plural = "s" if len(finding.pages) > 1 else ""
+        where += f" [page{plural} {', '.join(map(str, finding.pages))}]"
+    shown = None
+    if finding.value is not None:
+        shown = repr(finding.value[:80]) if reveal else f"<{len(finding.value)} chars hidden>"
+    return ": ".join(part for part in (where, finding.note, shown) if part)
+
+
+def scan_text(item, text):
     """Findings for PHI-looking patterns inside free text."""
     return [
-        ("WARN" if kind == "date" else "FAIL", item, f"looks like {kind}: {show(text, reveal)}")
+        Finding("WARN" if kind == "date" else "FAIL", item, f"looks like {kind}", text)
         for kind, rx in TEXT_PATTERNS.items()
         if rx.search(text)
     ]
 
 
-def check_dicom(path, allow, reveal):
+def check_dicom(path, allow):
     ds = pydicom.dcmread(path, stop_before_pixels=True, force=True)
     if not ds:
         raise ValueError("no DICOM elements found")
     out = []
     if ds.get("PatientIdentityRemoved", "") != "YES":
-        out.append(("WARN", "PatientIdentityRemoved", "not set to YES"))
+        out.append(Finding("WARN", "PatientIdentityRemoved", "not set to YES"))
     if ds.get("BurnedInAnnotation", "") == "YES":
-        out.append(("FAIL", "BurnedInAnnotation", "YES: text is burned into the pixels"))
+        out.append(Finding("FAIL", "BurnedInAnnotation", "YES: text is burned into the pixels"))
     if ds.get("SpecimenLabelInImage", "") == "YES":
-        out.append(("FAIL", "SpecimenLabelInImage", "YES: slide label is visible in the image"))
+        out.append(Finding("FAIL", "SpecimenLabelInImage", "YES: slide label is visible in the image"))
     image_type = str(ds.get("ImageType", ""))
     if "LABEL" in image_type or "OVERVIEW" in image_type:
-        out.append(("FAIL", "ImageType", "slide label/overview image"))
+        out.append(Finding("FAIL", "ImageType", "slide label/overview image"))
 
     private = 0
     for el in ds.iterall():  # includes elements nested in sequences
@@ -101,15 +119,15 @@ def check_dicom(path, allow, reveal):
             if is_clean(text, allow):
                 continue
             if el.VR == "PN" or name in DICOM_FAIL:
-                out.append(("FAIL", name, show(text, reveal)))
+                out.append(Finding("FAIL", name, value=text))
             elif el.VR in ("DA", "DT"):
-                out.append(("WARN", name, f"date present: {show(text, reveal)}"))
+                out.append(Finding("WARN", name, "date present", text))
             elif name == "PatientAge" and re.fullmatch(r"\d{3}Y", text) and int(text[:3]) > 89:
-                out.append(("FAIL", name, "age over 89"))
+                out.append(Finding("FAIL", name, "age over 89"))
             elif el.VR in DICOM_TEXT_VRS:
-                out += scan_text(name, text, reveal)
+                out += scan_text(name, text)
     if private:
-        out.append(("WARN", "private tags", f"{private} private elements, content unknown"))
+        out.append(Finding("WARN", "private tags", f"{private} private elements, content unknown"))
     return out
 
 
@@ -138,59 +156,69 @@ def is_blank(img):
     return float(img.max()) - float(img.min()) <= tolerance
 
 
-def check_label(page, kind, reveal):
+def check_label(page, kind):
+    item = f"{kind} image"
     try:
         img = page.asarray()
     except Exception as e:  # missing codec (pip install imagecodecs) or damaged image
-        return [("FAIL", kind, f"image present, could not decode ({type(e).__name__}): inspect by eye")]
+        return [Finding("FAIL", item, f"image present, could not decode ({type(e).__name__}): inspect by eye")]
     if is_blank(img):  # a de-id tool blanked it
         return []
-    msg = "image present and not blank"
     text = ocr(img)
     if text:
-        msg += f"; OCR text: {show(text, reveal)}"
-    elif text is not None:
-        msg += "; OCR read no text (barcode or handwriting may remain)"
-    return [("FAIL", f"{kind} image", msg)]
+        return [Finding("FAIL", item, "image present and not blank; OCR text", text)]
+    note = "image present and not blank"
+    if text is not None:
+        note += "; OCR read no text (barcode or handwriting may remain)"
+    return [Finding("FAIL", item, note)]
 
 
-def check_tiff(path, allow, reveal):
+def check_tiff_page(page, allow):
     out = []
-    with tifffile.TiffFile(path) as tif:
-        for page in tif.pages:
-            desc = page.description or ""
-            aperio = desc.startswith("Aperio")
-            # Aperio marks the label and macro pages on line 2 of the description.
-            label = re.search(r"^(label|macro)\b", desc, re.M | re.I)
-            kind = label.group(1).lower() if label else None
-            # Fallback for an unnamed page: subfiletype 1 alone only means "reduced resolution",
-            # which pyramid levels also carry. Levels are tiled, label and macro are stripped.
-            if not kind and aperio and not page.is_tiled:
-                kind = {1: "label", 9: "macro"}.get(page.subfiletype)
-            if kind:
-                out += check_label(page, kind, reveal)
+    desc = page.description or ""
+    aperio = desc.startswith("Aperio")
+    # Aperio marks the label and macro pages on line 2 of the description.
+    label = re.search(r"^(label|macro)\b", desc, re.M | re.I)
+    kind = label.group(1).lower() if label else None
+    # Fallback for an unnamed page: subfiletype 1 alone only means "reduced resolution",
+    # which pyramid levels also carry. Levels are tiled, label and macro are stripped.
+    if not kind and aperio and not page.is_tiled:
+        kind = {1: "label", 9: "macro"}.get(page.subfiletype)
+    if kind:
+        out += check_label(page, kind)
 
-            if aperio:
-                for part in desc.split("|")[1:]:
-                    key, _, val = (s.strip() for s in part.partition("="))
-                    item = f"ImageDescription {key}"
-                    if is_clean(val, allow):
-                        continue
-                    if APERIO_FAIL.search(key):
-                        out.append(("FAIL", item, show(val, reveal)))
-                    elif key.lower() in ("date", "time"):
-                        out.append(("WARN", item, f"scan date/time present: {show(val, reveal)}"))
-                    else:
-                        out += scan_text(item, val, reveal)
+    if aperio:
+        for part in desc.split("|")[1:]:
+            key, _, val = (s.strip() for s in part.partition("="))
+            item = f"ImageDescription {key}"
+            if is_clean(val, allow):
+                continue
+            if APERIO_FAIL.search(key):
+                out.append(Finding("FAIL", item, value=val))
+            elif key.lower() in ("date", "time"):
+                out.append(Finding("WARN", item, "scan date/time present", val))
             else:
-                out += scan_text("ImageDescription", desc, reveal)
+                out += scan_text(item, val)
+    else:
+        out += scan_text("ImageDescription", desc)
 
-            for code, name in TIFF_TAGS.items():
-                tag = page.tags.get(code)
-                if tag and not is_clean(str(tag.value), allow):
-                    sev = "WARN" if code in (306, 316) else "FAIL"
-                    out.append((sev, f"TIFF tag {name}", show(str(tag.value), reveal)))
-    return list(dict.fromkeys(out))  # pyramid levels repeat the same metadata
+    for code, name in TIFF_TAGS.items():
+        tag = page.tags.get(code)
+        if tag and not is_clean(str(tag.value), allow):
+            sev = "WARN" if code in (306, 316) else "FAIL"
+            out.append(Finding(sev, f"TIFF tag {name}", value=str(tag.value)))
+    return out
+
+
+def check_tiff(path, allow):
+    # Pyramid levels repeat the same metadata. A finding's identity is everything except
+    # the page, so repeats merge into one finding that lists every page it occurs on.
+    pages = {}
+    with tifffile.TiffFile(path) as tif:
+        for number, page in enumerate(tif.pages):
+            for finding in check_tiff_page(page, allow):
+                pages.setdefault(finding, []).append(number)
+    return [finding._replace(pages=tuple(dict.fromkeys(numbers))) for finding, numbers in pages.items()]
 
 
 # First tag group of a dataset saved without the Part 10 preamble, in either byte order.
@@ -253,16 +281,16 @@ def main(argv=None):
                 print(f"SKIP {f}: not DICOM or TIFF")
                 skipped += 1
                 continue
-            findings = check(f, args.allow, args.show_values)
+            findings = check(f, args.allow)
         except Exception as e:  # an unreadable file is not a clean file
-            findings = [("FAIL", "file", f"could not read ({type(e).__name__}: {str(e)[:100]})")]
+            findings = [Finding("FAIL", "file", f"could not read ({type(e).__name__}: {str(e)[:100]})")]
         scanned += 1
         if not findings:
             print(f"OK   {f}")
-        for sev, item, msg in findings:
-            print(f"{sev} {f}: {item}: {msg}")
-            fails += sev == "FAIL"
-            warns += sev == "WARN"
+        for finding in findings:
+            print(f"{finding.severity} {f}: {render(finding, args.show_values)}")
+            fails += finding.severity == "FAIL"
+            warns += finding.severity == "WARN"
 
     print(f"\n{scanned} scanned, {fails} FAIL, {warns} WARN, {skipped} skipped")
     if not scanned:
