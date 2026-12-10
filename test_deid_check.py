@@ -155,6 +155,55 @@ def test_ocr_without_tesseract(monkeypatch):
     assert REAL_OCR(NOISE) is None
 
 
+@pytest.mark.parametrize("text, kind, severity", [
+    ("SSN 123-45-6789", "SSN", "FAIL"),
+    ("mail jdoe@example.org", "email", "FAIL"),
+    ("call (631) 555-1234", "phone", "FAIL"),
+    ("case S20-12345", "accession number", "FAIL"),
+    ("scanned 2020-01-02", "date", "WARN"),
+])
+def test_scan_text_patterns(text, kind, severity):
+    assert dc.scan_text("item", text) == [dc.Finding(severity, "item", f"looks like {kind}", text)]
+
+
+def test_scan_text_benign():
+    assert dc.scan_text("item", "H&E stain, 20x, MPP 0.25, 40000x30000 px") == []
+
+
+def write_tiff(path, description=None, tags=()):
+    extratags = [(code, "s", 0, value, True) for code, value in tags]
+    tifffile.imwrite(path, np.zeros((8, 8), "uint8"), description=description,
+                     extratags=extratags, metadata=None, software=None)
+    return path
+
+
+@pytest.mark.parametrize("code, name, severity", [
+    (269, "DocumentName", "FAIL"),
+    (285, "PageName", "FAIL"),
+    (315, "Artist", "FAIL"),
+    (306, "DateTime", "WARN"),
+    (316, "HostComputer", "WARN"),
+])
+def test_tiff_identifying_tags(tmp_path, code, name, severity):
+    f = write_tiff(tmp_path / "a.tif", tags=[(code, "Doe^John")])
+    assert dc.check_tiff(f, None) == [dc.Finding(severity, f"TIFF tag {name}", value="Doe^John", pages=(0,))]
+
+
+def test_tiff_generic_description(tmp_path):
+    f = write_tiff(tmp_path / "a.tif", "slide for jdoe@example.org, SSN 123-45-6789")
+    assert found(dc.check_tiff(f, None), "FAIL") == {"ImageDescription"}
+    benign = write_tiff(tmp_path / "b.tif", "H&E 20x", tags=[(285, "ANONYMOUS")])
+    assert dc.check_tiff(benign, None) == []
+
+
+def test_tiff_allowlist_must_match_whole_value(tmp_path):
+    allow = re.compile(r"SUBJ\d+")
+    exact = write_tiff(tmp_path / "a.tif", tags=[(315, "SUBJ001")])
+    assert dc.check_tiff(exact, allow) == []
+    partial = write_tiff(tmp_path / "b.tif", tags=[(315, "SUBJ001 Doe^John")])
+    assert found(dc.check_tiff(partial, allow), "FAIL") == {"TIFF tag Artist"}
+
+
 def test_svs_blank_label(tmp_path):
     out = dc.check_tiff(write_svs(tmp_path / "a.svs", np.zeros((32, 32, 3), "uint8")), None)
     assert "label image" not in found(out, "FAIL")
