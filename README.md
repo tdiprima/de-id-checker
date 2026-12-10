@@ -67,14 +67,13 @@ FAIL data/slide.svs: macro image: image present and not blank; OCR read no text 
 
 Requires Python 3 and, for OCR of label images, the `tesseract` binary on your `PATH` (optional).
 
-```
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+```sh
+uv sync
 ```
 
 **Scan files or folders**
 
-```
+```sh
 .venv/bin/python deid_check.py PATH [PATH ...]
 ```
 
@@ -97,7 +96,7 @@ Folders are scanned recursively. Files are recognized by content, so DICOM files
 
 **Run the tests**
 
-```
+```sh
 .venv/bin/python -m pytest
 ```
 
