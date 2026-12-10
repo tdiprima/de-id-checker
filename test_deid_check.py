@@ -1,10 +1,21 @@
 import re
 
+import subprocess
+
 import numpy as np
+import pytest
 import tifffile
 from pydicom.dataset import Dataset
 
 import deid_check as dc
+
+REAL_OCR = dc.ocr
+
+
+@pytest.fixture(autouse=True)
+def no_tesseract(monkeypatch):
+    """Results must not depend on whether tesseract is installed: tests opt in to OCR."""
+    monkeypatch.setattr(dc, "ocr", lambda img: None)
 
 
 def write_dicom(path, **attrs):
@@ -15,10 +26,10 @@ def write_dicom(path, **attrs):
     return path
 
 
-def write_svs(path, label):
+def write_svs(path, label, kind="label"):
     desc = "Aperio Image Library v12\r\n16x16|Filename = Doe_John_S20-12345|Date = 01/02/20|MPP = 0.25"
     tifffile.imwrite(path, np.zeros((16, 16, 3), "uint8"), description=desc, metadata=None)
-    tifffile.imwrite(path, label, description="Aperio Image Library v12\r\nlabel 32x32",
+    tifffile.imwrite(path, label, description=f"Aperio Image Library v12\r\n{kind} 32x32",
                      metadata=None, append=True)
     return path
 
@@ -85,6 +96,63 @@ def test_svs_with_label(tmp_path):
     out = dc.check_tiff(write_svs(tmp_path / "a.svs", noise), None)
     assert {"ImageDescription Filename", "label image"} <= found(out, "FAIL")
     assert "ImageDescription Date" in found(out, "WARN")
+
+
+NOISE = np.random.default_rng(1).integers(0, 255, (32, 32, 3), "uint8")
+
+
+@pytest.mark.parametrize("kind", ["label", "macro"])
+@pytest.mark.parametrize("ocr_result, note", [
+    ("Roe Jane S20-999", "OCR text"),
+    ("", "OCR read no text"),
+    (None, "image present and not blank"),  # no tesseract, failed or timed out
+])
+def test_nonblank_label_or_macro_fails(tmp_path, monkeypatch, capsys, kind, ocr_result, note):
+    monkeypatch.setattr(dc, "ocr", lambda img: ocr_result)
+    f = write_svs(tmp_path / "a.svs", NOISE, kind)
+    [finding] = [x for x in dc.check_tiff(f, None) if x.item == f"{kind} image"]
+    assert finding.severity == "FAIL" and note in finding.note
+    assert dc.main([str(f)]) == 1
+    assert "Roe" not in capsys.readouterr().out  # OCR text hidden by default
+
+
+@pytest.mark.parametrize("kind", ["label", "macro"])
+def test_undecodable_label_or_macro_fails(tmp_path, monkeypatch, kind):
+    def broken(self, *a, **k):
+        raise ValueError("no codec")
+
+    monkeypatch.setattr(tifffile.TiffPage, "asarray", broken)
+    f = write_svs(tmp_path / "a.svs", NOISE, kind)
+    out = dc.check_tiff(f, None)
+    assert f"{kind} image" in found(out, "FAIL")
+
+
+def timeout(args, **kwargs):
+    raise subprocess.TimeoutExpired(args, 120)
+
+
+@pytest.mark.parametrize("run, expected", [
+    (lambda args, **k: subprocess.CompletedProcess(args, 0, " Roe  Jane\n", ""), "Roe Jane"),
+    (lambda args, **k: subprocess.CompletedProcess(args, 1, "", "error"), None),
+    (timeout, None),
+])
+def test_ocr_outcomes_and_temp_cleanup(monkeypatch, run, expected):
+    seen = []
+
+    def fake_run(args, **kwargs):
+        seen.append(dc.Path(args[1]))
+        assert seen[0].exists()  # label copy written for tesseract
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(dc.shutil, "which", lambda name: "/usr/bin/tesseract")
+    monkeypatch.setattr(dc.subprocess, "run", fake_run)
+    assert REAL_OCR(NOISE) == expected
+    assert seen and not seen[0].parent.exists()  # temp copy removed after success and failure
+
+
+def test_ocr_without_tesseract(monkeypatch):
+    monkeypatch.setattr(dc.shutil, "which", lambda name: None)
+    assert REAL_OCR(NOISE) is None
 
 
 def test_svs_blank_label(tmp_path):
