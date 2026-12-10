@@ -115,3 +115,13 @@ def test_dicom_multivalued(tmp_path):
     mixed = write_dicom(tmp_path / "b.dcm", PatientIdentityRemoved="YES",
                         OtherPatientNames=["ANONYMOUS", "Doe^John"])
     assert dc.check_dicom(mixed, None, True) == [("FAIL", "OtherPatientNames", "'Doe^John'")]
+
+
+def test_damaged_bare_dicom_fails_the_scan(tmp_path, capsys):
+    write_dicom(tmp_path / "clean.dcm", PatientName="ANONYMOUS", PatientIdentityRemoved="YES")
+    good = write_dicom(tmp_path / "IM0002", SpecificCharacterSet="ISO_IR 100").read_bytes()
+    # valid first element, then an unknown standard tag: damaged, not "unsupported"
+    (tmp_path / "IM0002").write_bytes(good + b"\x08\x00\x07\x08\x04\x00\x00\x00abcd")
+    assert dc.main([str(tmp_path)]) == 1
+    out = capsys.readouterr().out
+    assert "FAIL" in out and "could not read" in out and "SKIP" not in out

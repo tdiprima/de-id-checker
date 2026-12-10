@@ -23,6 +23,7 @@ from pathlib import Path
 
 import numpy as np
 import pydicom
+from pydicom.datadict import dictionary_has_tag
 from pydicom.multival import MultiValue
 import tifffile
 
@@ -198,25 +199,37 @@ BARE_DICOM_START = tuple(
 )
 
 
-def is_bare_dicom(path):
-    """True if a preamble-less file parses as DICOM made only of standard or private elements."""
-    try:
-        with warnings.catch_warnings():  # pydicom warns loudly on junk; junk is expected here
-            warnings.simplefilter("ignore")
-            ds = pydicom.dcmread(path, stop_before_pixels=True, force=True)
-            return len(ds) > 0 and all(el.keyword or el.tag.is_private for el in ds)
-    except Exception:  # not DICOM: the caller reports it as skipped
-        return False
+def starts_like_dicom(head):
+    """True if the file opens with a standard DICOM tag: a dataset saved without the Part 10 preamble."""
+    return head[:2] in BARE_DICOM_START and any(
+        dictionary_has_tag(int.from_bytes(head[:2], order) << 16 | int.from_bytes(head[2:4], order))
+        for order in ("little", "big")
+    )
+
+
+def validate_bare_dicom(path):
+    """Raise unless a suspected preamble-less DICOM parses into only standard or private elements."""
+    with warnings.catch_warnings():  # pydicom warns loudly on damaged data
+        warnings.simplefilter("ignore")
+        ds = pydicom.dcmread(path, stop_before_pixels=True, force=True)
+        if not ds or not all(el.keyword or el.tag.is_private for el in ds):
+            raise ValueError("starts like DICOM but does not parse cleanly, file may be damaged")
 
 
 def checker_for(path):
+    """The check function for a recognized file, None for an unsupported one.
+
+    Raises for a file that looks like DICOM but cannot be read; main() reports that as FAIL.
+    """
     with open(path, "rb") as f:
         head = f.read(132)
     if head[128:132] == b"DICM" or path.suffix.lower() in (".dcm", ".dicom"):
         return check_dicom
     if head[:4] in TIFF_MAGIC:
         return check_tiff
-    if head[:2] in BARE_DICOM_START and is_bare_dicom(path):
+    if starts_like_dicom(head):
+        # Suspected DICOM that cannot be read must fail the scan, not be skipped: this raises.
+        validate_bare_dicom(path)
         return check_dicom
     return None
 
