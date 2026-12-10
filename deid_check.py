@@ -158,7 +158,9 @@ def check_tiff(path, allow, reveal):
             # Aperio marks the label and macro pages on line 2 of the description.
             label = re.search(r"^(label|macro)\b", desc, re.M | re.I)
             kind = label.group(1).lower() if label else None
-            if not kind and aperio:
+            # Fallback for an unnamed page: subfiletype 1 alone only means "reduced resolution",
+            # which pyramid levels also carry. Levels are tiled, label and macro are stripped.
+            if not kind and aperio and not page.is_tiled:
                 kind = {1: "label", 9: "macro"}.get(page.subfiletype)
             if kind:
                 out += check_label(page, kind, reveal)

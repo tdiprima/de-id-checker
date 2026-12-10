@@ -78,3 +78,18 @@ def test_is_blank():
     faint[5, 5] = 0.5  # normalized float image with content
     assert not dc.is_blank(faint)
     assert dc.is_blank(np.zeros((100, 100), "float32"))
+
+
+def test_svs_pyramid_level_is_not_a_label(tmp_path):
+    f = tmp_path / "a.svs"
+    tissue = np.random.default_rng(0).integers(0, 255, (64, 64, 3), "uint8")
+    desc = "Aperio Image Library v12\r\n64x64|MPP = 0.25"
+    tifffile.imwrite(f, tissue, description=desc, metadata=None, tile=(32, 32))
+    # reduced-resolution pyramid level: tiled, subfiletype 1, no label marker
+    tifffile.imwrite(f, tissue[::2, ::2], description=desc, metadata=None, tile=(16, 16),
+                     subfiletype=1, append=True)
+    assert dc.check_tiff(f, None, False) == []
+    # stripped, subfiletype 1, no name: still treated as a label
+    tifffile.imwrite(f, tissue, description="Aperio Image Library v12", metadata=None,
+                     subfiletype=1, append=True)
+    assert "label image" in found(dc.check_tiff(f, None, False), "FAIL")
