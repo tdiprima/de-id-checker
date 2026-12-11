@@ -1,113 +1,49 @@
 # de-id-checker
 
-A Python command-line tool that scans DICOM and SVS/TIFF headers and slide label images for PHI before medical imaging data leaves your hands.
+**Check medical imaging files for protected health information (PHI) before sharing them.**
 
-## One forgotten header field is a reportable breach
+Run this after de-identification as an independent safety check. It reports potential identifiers in DICOM and SVS/TIFF headers and embedded SVS label and macro images. It does not remove PHI or modify files.
 
-Research imaging data gets shared constantly: with collaborators, with public archives, with machine learning teams. Before it goes out, every patient identifier has to be gone. In practice, identifiers hide in places that are easy to miss:
+## Quick start
 
-- A DICOM file carries hundreds of header elements, some nested inside sequences, some in vendor-private tags nobody documented.
-- An Aperio SVS slide stores the original file name, scanner user and scan date inside a free-text `ImageDescription` string.
-- Whole slide images often carry a photo of the physical slide label, with the patient name, accession number or barcode printed on it. The tissue image looks clean, and the label rides along unnoticed.
+### 1. Install (once)
 
-De-identification tools exist, but they fail silently when misconfigured, and a spot check of a few files by eye does not scale to thousands. One missed field can mean an IRB incident report, a pulled dataset and a damaged collaboration.
-
-## An independent last check before the data ships
-
-`deid_check.py` does not de-identify anything. It reads files the way a reviewer would and reports what is still there, so it works as a gate after whatever de-identification tool you already use.
-
-**DICOM headers**
-
-- Flags every person-name element, plus patient, accession, institution, device and specimen identifiers, at any nesting depth.
-- Flags `BurnedInAnnotation`, `SpecimenLabelInImage` and slide label or overview image types.
-- Flags ages over 89, which HIPAA treats as identifying.
-- Scans free-text fields for patterns that look like SSNs, phone numbers, emails and surgical accession numbers.
-- Warns about dates, private tags and a missing `PatientIdentityRemoved` flag.
-
-**SVS and TIFF headers**
-
-- Parses the Aperio `ImageDescription` and flags keys such as Filename, User, Title and Barcode.
-- Checks TIFF tags that can name a person or machine: Artist, DocumentName, PageName, HostComputer, DateTime.
-
-**Slide label and macro images**
-
-- Finds the label and macro images embedded in an SVS file.
-- Passes them only if they have been blanked. Any image with content fails.
-- Runs Tesseract OCR, when installed, to report whether readable text is present.
-
-**Built for safe use on real data**
-
-- Offending values are hidden by default, so PHI does not leak into terminals or CI logs.
-- A file that cannot be read counts as a failure, never as clean.
-- Exit codes make it usable as a pipeline gate.
-
-## What a scan looks like
-
-```
-$ python deid_check.py data/
-
-WARN data/scan.dcm: PatientIdentityRemoved: not set to YES
-WARN data/scan.dcm: StudyDate: date present: <8 chars hidden>
-FAIL data/scan.dcm: PatientName: <8 chars hidden>
-WARN data/scan.dcm: private tags: 2 private elements, content unknown
-FAIL data/slide.svs: ImageDescription Filename [page 0]: <8 chars hidden>
-WARN data/slide.svs: ImageDescription Date [page 0]: scan date/time present: <8 chars hidden>
-FAIL data/slide.svs: ImageDescription User [page 0]: <6 chars hidden>
-FAIL data/slide.svs: label image [page 1]: image present and not blank; OCR read no text (barcode or handwriting may remain)
-FAIL data/slide.svs: macro image [page 2]: image present and not blank; OCR read no text (barcode or handwriting may remain)
-
-2 scanned, 5 FAIL, 4 WARN, 0 skipped
-```
-
-`FAIL` means the file should not be shared as it is. `WARN` means a person should decide: shifted dates, for example, are often acceptable under a study protocol.
-
-## Getting started
-
-**Install**
-
-Requires Python 3 and, for OCR of label images, the `tesseract` binary on your `PATH` (optional).
+From the project directory, with Python 3 and `uv` available:
 
 ```sh
 uv sync
 ```
 
-**Scan files or folders**
+Tesseract is optional for optical character recognition (OCR) of slide labels.
+
+### 2. Scan your data
 
 ```sh
-.venv/bin/python deid_check.py PATH [PATH ...]
+.venv/bin/python deid_check.py /path/to/data
 ```
 
-Folders are scanned recursively. Files are recognized by content, so DICOM files without a `.dcm` extension are still found. Anything that is neither DICOM nor TIFF is listed as `SKIP`.
+Replace `/path/to/data` with your file or folder. Folders are scanned recursively; you can also supply multiple paths.
 
-**Options**
+### 3. Review the results
 
-| Option | Effect |
+Results appear in the terminal. Potentially sensitive values are hidden by default.
+
+| Result | What to do |
 | --- | --- |
-| `--allow REGEX` | Treat values that fully match as clean. Use it for your study's subject codes, for example `--allow '^SUBJ\d+$'`. |
-| `--show-values` | Print the offending values. This puts PHI on your screen and in any log that captures it. |
+| `FAIL` | Do not share the affected file as-is. Fix the issue and rescan. |
+| `WARN` | Review the finding against your study protocol. |
+| `SKIP` | File was not recognized as DICOM or TIFF; review separately if relevant. |
+| No failures | Review warnings and remaining risks before sharing. |
 
-**Exit codes**
+Unreadable files count as failures. If no supported files were scanned, the tool returns exit code 2.
 
-| Code | Meaning |
-| --- | --- |
-| 0 | No `FAIL` findings. Warnings may be present. |
-| 1 | At least one `FAIL` finding. |
-| 2 | No DICOM or TIFF files were scanned. |
+## Important limits
 
-**Run the tests**
+**A clean scan reduces risk. It does not certify that data is PHI-free.**
 
-```sh
-.venv/bin/python -m pytest
-```
+- Text embedded in the main image pixels and file/folder names are not checked.
+- OCR cannot reliably detect barcodes or handwriting; non-blank SVS labels and macro images fail even if OCR finds no text.
+- Other slide formats have limited or no coverage.
+- Validate against known-dirty samples from your own scanners before relying on this tool.
 
-## Know the limits
-
-A clean report lowers risk. It does not prove a dataset is free of PHI.
-
-- Text burned into the main image pixels is not detected. OCR runs only on label and macro images.
-- OCR does not read barcodes or handwriting, which is why any non-blank label fails.
-- File and folder names are not checked.
-- Label detection is written for Aperio SVS. Other slide formats, such as `.ndpi` or `.mrxs`, get a generic text scan or are skipped.
-- The tool has been tested on synthetic files. Validate it against known-dirty samples from your own scanners before you rely on it.
-
-<br>
+For detailed checks, automation, options and tests, see [TECHNICAL.md](TECHNICAL.md).
