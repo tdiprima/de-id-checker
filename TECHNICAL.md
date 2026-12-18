@@ -65,7 +65,9 @@ FAIL data/slide.svs: macro image [page 2]: image present and not blank; OCR read
 | --- | --- |
 | `--allow REGEX` | Treat values that fully match as clean. Use it for your study's subject codes, for example `--allow '^SUBJ\d+$'`. |
 | `--show-values` | Print the offending values. This puts PHI on your screen and in any log that captures it. |
-| `--jobs N` | Number of worker processes. Default: one per CPU core. Use `--jobs 1` to scan one file at a time. |
+| `--jobs N` | Number of worker processes (positive integer). Default: 1. Increase to scan files in parallel. Each worker can hold a decoded label image and run Tesseract; keep this low for large images or limited memory. |
+
+If a worker dies, files without completed results receive a per-file `FAIL` and the report finishes. A broken pool cannot scan remaining files; rerun with fewer workers.
 
 ## Exit codes
 
@@ -80,6 +82,8 @@ FAIL data/slide.svs: macro image [page 2]: image present and not blank; OCR read
 ```sh
 .venv/bin/python -m pytest
 ```
+
+Tests run serially by default, so monkeypatches apply even when scanning several files. Tests using `--jobs` greater than 1 must not depend on patches reaching worker processes.
 
 ## Know the limits
 

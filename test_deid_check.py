@@ -1,4 +1,5 @@
 import re
+import os
 
 import subprocess
 
@@ -321,3 +322,35 @@ def test_parallel_report_matches_serial(tmp_path, capsys):
     serial = capsys.readouterr().out
     assert dc.main([str(tmp_path), "--jobs", "2"]) == 1
     assert capsys.readouterr().out == serial
+
+
+def killed_worker(allow, path):
+    os._exit(1)
+
+
+def test_killed_worker_reports_every_file(tmp_path, capsys, monkeypatch):
+    for name in ("a.dcm", "b.dcm", "c.dcm", "d.dcm", "e.dcm"):
+        (tmp_path / name).touch()
+    monkeypatch.setattr(dc, "scan_file", killed_worker)
+    assert dc.main([str(tmp_path), "--jobs", "2"]) == 1
+    out, err = capsys.readouterr()
+    for path in sorted(tmp_path.iterdir()):
+        assert f"FAIL {path}: file: scan incomplete (BrokenProcessPool)" in out
+    assert "5 scanned, 5 FAIL, 0 WARN, 0 skipped" in out
+    assert "Traceback" not in out + err
+
+
+def test_default_multifile_scan_preserves_patches(tmp_path, capsys, monkeypatch):
+    for name in ("a.dcm", "b.dcm"):
+        write_dicom(tmp_path / name, PatientIdentityRemoved="YES")
+    monkeypatch.setattr(dc, "check_dicom", lambda path, allow: [dc.Finding("FAIL", "patched")])
+    assert dc.main([str(tmp_path)]) == 1
+    assert capsys.readouterr().out.count(": patched") == 2
+
+
+@pytest.mark.parametrize("jobs", ["0", "-1"])
+def test_invalid_jobs(tmp_path, capsys, jobs):
+    with pytest.raises(SystemExit) as exc:
+        dc.main([str(tmp_path), "--jobs", jobs])
+    assert exc.value.code == 2
+    assert "--jobs must be at least 1" in capsys.readouterr().err

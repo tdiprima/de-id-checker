@@ -7,14 +7,13 @@ Usage:
 PATH is a file or a directory (scanned recursively).
 --allow REGEX   values that fully match are treated as clean, e.g. '^SUBJ\\d+$'
 --show-values   print the offending values (default: hidden, so PHI stays out of logs)
---jobs N        worker processes (default: one per CPU core)
+--jobs N        worker processes (default: 1)
 
 Exit code: 0 = no FAIL findings (WARNs allowed), 1 = FAIL found, 2 = nothing scanned.
 
 Limits: cannot see PHI burned into pixel data, and does not judge file names.
 """
 import argparse
-import os
 import re
 import shutil
 import subprocess
@@ -22,8 +21,8 @@ import sys
 import tempfile
 import warnings
 from concurrent.futures import ProcessPoolExecutor
-from contextlib import nullcontext
 from functools import partial
+from itertools import islice
 from pathlib import Path
 from typing import NamedTuple
 
@@ -277,35 +276,59 @@ def scan_file(allow, path):
         return [Finding("FAIL", "file", f"could not read ({type(e).__name__})", str(e))]
 
 
+def scan_files(scan, files, jobs):
+    """Keep report order and turn worker failures into per-file failures."""
+    if jobs == 1:
+        yield from map(scan, files)
+        return
+    remaining = iter(files)
+    with ProcessPoolExecutor(jobs) as pool:
+        # Bound queued work and retained results to one batch of workers.
+        while batch := list(islice(remaining, jobs)):
+            pending = []
+            for path in batch:
+                try:
+                    pending.append(pool.submit(scan, path))
+                except Exception as e:
+                    pending.append(e)
+            for future in pending:
+                try:
+                    if isinstance(future, Exception):
+                        raise future
+                    yield future.result()
+                except Exception as e:
+                    yield [Finding("FAIL", "file", f"scan incomplete ({type(e).__name__})", str(e))]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Scan DICOM and SVS/TIFF files for PHI before sharing.")
     ap.add_argument("paths", nargs="+", type=Path)
     ap.add_argument("--allow", type=re.compile, help="regex: values that fully match are clean")
     ap.add_argument("--show-values", action="store_true", help="print offending values (PHI!)")
-    ap.add_argument("--jobs", type=int, default=os.cpu_count() or 1, help="worker processes (default: CPU cores)")
+    ap.add_argument("--jobs", type=int, default=1, help="worker processes (default: 1; increase for parallel scans)")
     args = ap.parse_args(argv)
+    if args.jobs < 1:
+        ap.error("--jobs must be at least 1")
 
     files = []
     for p in args.paths:
         files += sorted(f for f in p.rglob("*") if f.is_file()) if p.is_dir() else [p]
 
     scan = partial(scan_file, args.allow)
-    jobs = min(args.jobs, len(files))
+    jobs = min(args.jobs, len(files)) or 1
     scanned = fails = warns = skipped = 0
-    # map() keeps input order, so the report reads the same as a serial run.
-    with ProcessPoolExecutor(jobs) if jobs > 1 else nullcontext() as pool:
-        for f, findings in zip(files, pool.map(scan, files) if pool else map(scan, files)):
-            if findings is None:
-                print(f"SKIP {f}: not DICOM or TIFF")
-                skipped += 1
-                continue
-            scanned += 1
-            if not findings:
-                print(f"OK   {f}")
-            for finding in findings:
-                print(f"{finding.severity} {f}: {render(finding, args.show_values)}")
-                fails += finding.severity == "FAIL"
-                warns += finding.severity == "WARN"
+    for f, findings in zip(files, scan_files(scan, files, jobs)):
+        if findings is None:
+            print(f"SKIP {f}: not DICOM or TIFF")
+            skipped += 1
+            continue
+        scanned += 1
+        if not findings:
+            print(f"OK   {f}")
+        for finding in findings:
+            print(f"{finding.severity} {f}: {render(finding, args.show_values)}")
+            fails += finding.severity == "FAIL"
+            warns += finding.severity == "WARN"
 
     print(f"\n{scanned} scanned, {fails} FAIL, {warns} WARN, {skipped} skipped")
     if not scanned:
