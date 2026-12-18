@@ -311,3 +311,13 @@ def test_tiff_findings_keep_identity_and_pages(tmp_path, capsys):
     dc.main([str(f), "--show-values"])
     shown = capsys.readouterr().out
     assert hidden.splitlines()[-1] == shown.splitlines()[-1] == "1 scanned, 2 FAIL, 0 WARN, 0 skipped"
+
+
+def test_parallel_report_matches_serial(tmp_path, capsys):
+    write_dicom(tmp_path / "a.dcm", PatientName="Doe^John")
+    write_dicom(tmp_path / "b.dcm", PatientName="ANONYMOUS", PatientIdentityRemoved="YES")
+    (tmp_path / "notes.txt").write_text("hi")
+    assert dc.main([str(tmp_path), "--jobs", "1"]) == 1
+    serial = capsys.readouterr().out
+    assert dc.main([str(tmp_path), "--jobs", "2"]) == 1
+    assert capsys.readouterr().out == serial

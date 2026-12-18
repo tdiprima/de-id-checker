@@ -2,23 +2,28 @@
 """De-identification checker: scan DICOM and SVS/TIFF headers and slide labels for PHI.
 
 Usage:
-    python deid_check.py PATH [PATH ...] [--allow REGEX] [--show-values]
+    python deid_check.py PATH [PATH ...] [--allow REGEX] [--show-values] [--jobs N]
 
 PATH is a file or a directory (scanned recursively).
 --allow REGEX   values that fully match are treated as clean, e.g. '^SUBJ\\d+$'
 --show-values   print the offending values (default: hidden, so PHI stays out of logs)
+--jobs N        worker processes (default: one per CPU core)
 
 Exit code: 0 = no FAIL findings (WARNs allowed), 1 = FAIL found, 2 = nothing scanned.
 
 Limits: cannot see PHI burned into pixel data, and does not judge file names.
 """
 import argparse
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import warnings
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
@@ -262,36 +267,45 @@ def checker_for(path):
     return None
 
 
+def scan_file(allow, path):
+    """Findings for one file, None for an unsupported one. Never raises: it runs in worker processes."""
+    try:
+        check = checker_for(path)
+        return None if check is None else check(path, allow)
+    except Exception as e:  # an unreadable file is not a clean file
+        # parser messages can quote file content (PHI): keep them in value so render() redacts them
+        return [Finding("FAIL", "file", f"could not read ({type(e).__name__})", str(e))]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Scan DICOM and SVS/TIFF files for PHI before sharing.")
     ap.add_argument("paths", nargs="+", type=Path)
     ap.add_argument("--allow", type=re.compile, help="regex: values that fully match are clean")
     ap.add_argument("--show-values", action="store_true", help="print offending values (PHI!)")
+    ap.add_argument("--jobs", type=int, default=os.cpu_count() or 1, help="worker processes (default: CPU cores)")
     args = ap.parse_args(argv)
 
     files = []
     for p in args.paths:
         files += sorted(f for f in p.rglob("*") if f.is_file()) if p.is_dir() else [p]
 
+    scan = partial(scan_file, args.allow)
+    jobs = min(args.jobs, len(files))
     scanned = fails = warns = skipped = 0
-    for f in files:
-        try:
-            check = checker_for(f)
-            if check is None:
+    # map() keeps input order, so the report reads the same as a serial run.
+    with ProcessPoolExecutor(jobs) if jobs > 1 else nullcontext() as pool:
+        for f, findings in zip(files, pool.map(scan, files) if pool else map(scan, files)):
+            if findings is None:
                 print(f"SKIP {f}: not DICOM or TIFF")
                 skipped += 1
                 continue
-            findings = check(f, args.allow)
-        except Exception as e:  # an unreadable file is not a clean file
-            # parser messages can quote file content (PHI): keep them in value so render() redacts them
-            findings = [Finding("FAIL", "file", f"could not read ({type(e).__name__})", str(e))]
-        scanned += 1
-        if not findings:
-            print(f"OK   {f}")
-        for finding in findings:
-            print(f"{finding.severity} {f}: {render(finding, args.show_values)}")
-            fails += finding.severity == "FAIL"
-            warns += finding.severity == "WARN"
+            scanned += 1
+            if not findings:
+                print(f"OK   {f}")
+            for finding in findings:
+                print(f"{finding.severity} {f}: {render(finding, args.show_values)}")
+                fails += finding.severity == "FAIL"
+                warns += finding.severity == "WARN"
 
     print(f"\n{scanned} scanned, {fails} FAIL, {warns} WARN, {skipped} skipped")
     if not scanned:

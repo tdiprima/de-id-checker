@@ -65,6 +65,7 @@ FAIL data/slide.svs: macro image [page 2]: image present and not blank; OCR read
 | --- | --- |
 | `--allow REGEX` | Treat values that fully match as clean. Use it for your study's subject codes, for example `--allow '^SUBJ\d+$'`. |
 | `--show-values` | Print the offending values. This puts PHI on your screen and in any log that captures it. |
+| `--jobs N` | Number of worker processes. Default: one per CPU core. Use `--jobs 1` to scan one file at a time. |
 
 ## Exit codes
 
